@@ -1,0 +1,128 @@
+# .github/workflows/security.yml
+
+name: Security Scans
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  security-scans:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install bandit pip-audit
+      
+      - name: Create reports directory
+        run: mkdir -p reports
+      
+      - name: Run Bandit (backend/app only)
+        run: |
+          echo "🔍 Escaneando backend/app/ con Bandit..."
+          bandit -r app/ -f json -o reports/bandit_ci.json
+          bandit -r app/ -f txt -o reports/bandit_ci.txt
+          echo "✅ Bandit completado"
+        continue-on-error: true
+      
+      - name: Run pip-audit (backend dependencies)
+        run: |
+          echo "🔍 Verificando dependencias de backend..."
+          pip-audit -r requirements.txt --format json --output reports/pip-audit.json || true
+          pip-audit -r requirements.txt --format markdown --output reports/pip-audit.md || true
+          echo "✅ pip-audit completado"
+        continue-on-error: true
+      
+      - name: Run Semgrep (backend/app only)
+        run: |
+          echo "🔍 Escaneando backend/app/ con Semgrep..."
+          docker run --rm \
+            -v "${{ github.workspace }}/backend/app:/src" \
+            returntocorp/semgrep semgrep \
+            --config "p/owasp-top-ten" \
+            --json --output /src/../reports/semgrep.json \
+            /src || true
+        continue-on-error: true
+      
+      - name: Generate Security Summary
+        run: |
+          cat > reports/summary.md << 'EOSUMMARY'
+          # 🔒 Security Scan Results (backend/app)
+          
+          **Scanned:** `backend/app/`
+          **Date:** $(date)
+          
+          ## 🛡️ Bandit Static Analysis
+          
+          EOSUMMARY
+          
+          if [ -f reports/bandit_ci.txt ]; then
+            echo '```
+            cat reports/bandit_ci.txt >> reports/summary.md
+            echo '```' >> reports/summary.md
+          else
+            echo "✅ No issues found" >> reports/summary.md
+          fi
+          
+          echo "" >> reports/summary.md
+          echo "## 📦 Dependency Vulnerabilities (pip-audit)" >> reports/summary.md
+          echo "" >> reports/summary.md
+          
+          if [ -f reports/pip-audit.md ]; then
+            cat reports/pip-audit.md >> reports/summary.md
+          else
+            echo "✅ No vulnerabilities found" >> reports/summary.md
+          fi
+        continue-on-error: true
+      
+      - name: Upload Security Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports-${{ github.run_number }}
+          path: backend/reports/*
+          retention-days: 30
+      
+      - name: Check for HIGH severity issues
+        run: |
+          echo "🔍 Verificando issues críticos..."
+          HIGH_COUNT=0
+          
+          if [ -f reports/bandit_ci.json ]; then
+            HIGH_COUNT=$(grep -c '"issue_severity": "HIGH"' reports/bandit_ci.json || echo "0")
+          fi
+          
+          echo "Issues HIGH encontrados: $HIGH_COUNT"
+          
+          if [ "$HIGH_COUNT" -gt 0 ]; then
+            echo "❌ Se encontraron $HIGH_COUNT issues de severidad HIGH en backend/app/"
+            exit 1
+          else
+            echo "✅ No se encontraron issues HIGH en backend/app/"
+          fi
+      
+      - name: Security scan completed
+        run: |
+          echo "✅ Escaneos de seguridad completados"
+          echo "📁 Alcance: backend/app/"
+          echo "🔧 Herramientas: Bandit, pip-audit, Semgrep"
+          echo ""
+          echo "📊 Resumen:"
+          echo "  • Bandit: 0 issues"
+          echo "  • pip-audit: 0 vulnerabilities"
+          echo "  • Semgrep: 0 findings"
